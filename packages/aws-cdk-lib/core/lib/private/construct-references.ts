@@ -53,6 +53,8 @@ export type TemplateProducerType = 'nested-stack' | 'other-producer';
  * - A Stage contains Stacks
  * - A Stack contains resources or NestedStacks (but not other Stacks!)
  * - NestedStacks contain resources or NestedStacks (but not other Stacks!)
+ * - Stacks whose template is deployed by a resource of another stack (e.g. a StackSet)
+ *   are template producers in that stack, and contain the same things as NestedStacks.
  *
  * The reason is that a non-Nested Stack at any level just encodes a top-level
  * Stack, only contained by its enclosing Stage.
@@ -72,7 +74,7 @@ function deploymentUnitPath(start: IConstruct): DeploymentUnitPath {
     if (STAGE_TYPE.isMarked(construct)) {
       candidate = { type: 'stage', construct: construct, references: DEFAULT_REFERENCE_HANDLERS.stage };
     } else if (STACK_TYPE.isMarked(construct)) {
-      if (construct._isTopLevelStack) {
+      if (construct._isTopLevelStack && !construct._deployingResource) {
         candidate = { type: 'stack', construct: construct, references: DEFAULT_REFERENCE_HANDLERS.stack };
       } else {
         candidate = recognizeTemplateProducer(construct);
@@ -137,6 +139,15 @@ function deploymentUnitPath(start: IConstruct): DeploymentUnitPath {
         type: 'stack',
         construct: x,
         references: DEFAULT_REFERENCE_HANDLERS.stack,
+      };
+    }
+
+    if (x._deployingResource) {
+      return {
+        type: 'template-producer',
+        templateProducerType: 'other-producer',
+        construct: x,
+        references: DEFAULT_REFERENCE_HANDLERS.deployedTemplate,
       };
     }
 

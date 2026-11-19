@@ -279,6 +279,51 @@ export const DEFAULT_REFERENCE_HANDLERS = {
     },
   }),
 
+  /**
+   * A stack whose template is deployed by a resource of another stack, other than a nested stack (e.g. a StackSet)
+   *
+   * Values from outside are passed to the template as parameters of the deploying resource. The deploying resource
+   * has no outputs, so values from inside can't be referenced from outside. Dependencies on or from the constructs
+   * inside are dependencies of the deploying resource.
+   */
+  deployedTemplate: subT({
+    assertInnerTargetCanExposeDependency(_self: IConstruct, _pair: DependencyPair): void {
+      // Other constructs can depend on the deploying resource
+    },
+    assertInnerSourceCanConsumeDependency(_self: IConstruct, _pair: DependencyPair): void {
+      // The deploying resource can depend on other constructs
+    },
+    templateProducerProxyResource(self: IConstruct): CfnResource {
+      const deployingResource = (self as Stack)._deployingResource;
+      if (!deployingResource) {
+        throw new AssumptionError(lit`NoDeployingResource`, `templateProducerProxyResource: stack ${self.node.path} has no deploying resource`);
+      }
+      return deployingResource;
+    },
+    exposeInnerValue(_self: IConstruct, value: ReferenceValue): ReferenceValue {
+      const consumer = templateStackOf(value.source.construct);
+      const producer = templateStackOf(value.originalRef.target);
+      throw new UnscopedValidationError(lit`CrossStackReferenceNotSupported`,
+        `Stack "${consumer.node.path}" cannot reference ${renderReference(value.originalRef)} in stack "${producer.node.path}": ` +
+        `the producer stack "${producer.node.path}" does not support cross-stack references`);
+    },
+    consumeOuterValue(self: IConstruct, value: ReferenceValue): ReferenceValue {
+      // Unlike a nested stack, the template can't import the exports of other stacks, because it may be
+      // deployed to other accounts and regions, so every value is passed as a parameter.
+      const parameterValue = value.expression.type === 'element-ref'
+        ? produceExportableString(value.expression.value)
+        : Token.asString(value.expression.value);
+
+      // Parameters of nested stacks inside this template are named after the same reference.
+      const namingRef = value.nestedParameterRef ?? value.originalRef;
+      return {
+        ...value,
+        nestedParameterRef: namingRef,
+        expression: createDeployedTemplateParameter(self as Stack, parameterValue, namingRef),
+      };
+    },
+  }),
+
   defaultTemplateProducer: subT({
     assertInnerTargetCanExposeDependency(_self: IConstruct, pair: DependencyPair): void {
       this.nope(pair);
@@ -372,6 +417,24 @@ function createNestedStackParameter(nested: NestedStack, value: string, referenc
   if (!param) {
     param = new CfnParameter(nested, paramId, { type: 'String' });
     nested.setParameter(param.logicalId, value);
+  }
+
+  return {
+    type: 'element-ref',
+    value: param.value as CfnReference,
+  };
+}
+
+/**
+ * Adds a CloudFormation parameter to a stack whose template is deployed by a resource of another
+ * stack and passes the value through that resource.
+ */
+function createDeployedTemplateParameter(stack: Stack, value: string, reference: Reference): ReferenceExpression {
+  const paramId = generateUniqueId(stack, reference, 'reference-to-');
+  let param = stack.node.tryFindChild(paramId) as CfnParameter;
+  if (!param) {
+    param = new CfnParameter(stack, paramId, { type: 'String' });
+    stack._setTemplateParameter(param.logicalId, value);
   }
 
   return {
